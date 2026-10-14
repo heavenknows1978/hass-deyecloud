@@ -924,6 +924,14 @@ class DeyeCloudEnergyFlowCard extends HTMLElement {
       batteryDischargeToday: stateNumber(entities.batteryDischargeToday?.stateObj),
     };
 
+    // Some stations leave chargePower/dischargePower empty or 0 and only
+    // report the signed batteryPower (negative = charging, positive =
+    // discharging). Derive the direction from it in that case.
+    if (values.batteryCharge <= 5 && values.batteryDischarge <= 5 && values.battery !== null) {
+      if (values.battery < 0) values.batteryCharge = -values.battery;
+      else values.batteryDischarge = values.battery;
+    }
+
     const allCurrentEntities = [
       entities.solar,
       entities.load,
