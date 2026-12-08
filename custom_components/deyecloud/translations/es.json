@@ -14,6 +14,8 @@
           "company_id": "ID de empresa (opcional)",
           "card_language": "Idioma de la tarjeta",
           "scan_interval": "Intervalo de actualización (minutos)",
+          "station_data": "Consultar totales de la planta (energía diaria/mensual, flujo de potencia)",
+          "station_scan_interval": "Intervalo de actualización de totales de la planta (minutos)",
           "enable_control": "Activar control remoto (cambia los ajustes reales del inversor)"
         }
       }
@@ -38,6 +40,8 @@
           "company_id": "ID de empresa (opcional)",
           "card_language": "Idioma de la tarjeta",
           "scan_interval": "Intervalo de actualización (minutos)",
+          "station_data": "Consultar totales de la planta (energía diaria/mensual, flujo de potencia)",
+          "station_scan_interval": "Intervalo de actualización de totales de la planta (minutos)",
           "enable_control": "Activar control remoto (cambia los ajustes reales del inversor)"
         }
       }

@@ -14,6 +14,8 @@
           "company_id": "Company ID (không bắt buộc)",
           "card_language": "Ngôn ngữ thẻ",
           "scan_interval": "Chu kỳ cập nhật (phút)",
+          "station_data": "Cập nhật số liệu trạm (điện năng ngày/tháng, luồng công suất)",
+          "station_scan_interval": "Chu kỳ cập nhật số liệu trạm (phút)",
           "enable_control": "Bật điều khiển từ xa (thay đổi cài đặt thật của inverter)"
         }
       }
@@ -38,6 +40,8 @@
           "company_id": "Company ID (không bắt buộc)",
           "card_language": "Ngôn ngữ thẻ",
           "scan_interval": "Chu kỳ cập nhật (phút)",
+          "station_data": "Cập nhật số liệu trạm (điện năng ngày/tháng, luồng công suất)",
+          "station_scan_interval": "Chu kỳ cập nhật số liệu trạm (phút)",
           "enable_control": "Bật điều khiển từ xa (thay đổi cài đặt thật của inverter)"
         }
       }

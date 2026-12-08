@@ -1,4 +1,4 @@
-const CARD_VERSION = "2.6.0";
+const CARD_VERSION = "2.7.0";
 const CARD_TAG = "deyecloud-energy-flow-card-v3";
 const LEGACY_CARD_TAG = "deyecloud-energy-flow-card";
 const EDITOR_TAG = "deyecloud-energy-flow-card-v3-editor";
@@ -2808,3 +2808,30 @@ console.info(
   "color: white; background: #1c9b70; font-weight: 700; padding: 3px 6px; border-radius: 4px 0 0 4px;",
   "color: #1c9b70; background: #e8f7f2; font-weight: 700; padding: 3px 6px; border-radius: 0 4px 4px 0;"
 );
+
+// Issue #42: Home Assistant loads this module in parallel with its own app
+// bundle. On browsers without native scoped registries (Firefox, some
+// WebViews) the frontend then replaces window.customElements with a polyfill
+// registry, and elements defined before that are lost ("Custom element
+// doesn't exist"). Watch for that during startup and evaluate the module once
+// more, so the card registers in the registry the frontend actually uses.
+try {
+  const moduleUrl = new URL(import.meta.url);
+  if (!moduleUrl.searchParams.has("reregister")) {
+    let checks = 0;
+    const timer = setInterval(() => {
+      checks += 1;
+      if (!window.customElements.get(CARD_TAG)) {
+        clearInterval(timer);
+        moduleUrl.searchParams.set("reregister", "1");
+        import(moduleUrl.href).catch((error) =>
+          console.error("DeyeCloud card re-registration failed", error)
+        );
+      } else if (checks >= 120) {
+        clearInterval(timer);
+      }
+    }, 250);
+  }
+} catch (error) {
+  console.warn("DeyeCloud card registry watcher not started", error);
+}

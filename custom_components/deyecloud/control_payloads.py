@@ -174,6 +174,7 @@ _WORK_MODE_BY_VALUE = {0: "SELLING_FIRST", 1: "ZERO_EXPORT_TO_LOAD", 2: "ZERO_EX
 _TOU_TIME_BASE = 0x00FA
 _TOU_POWER_BASE = 0x0100
 _TOU_SOC_BASE = 0x010C
+_TOU_CHARGE_BASE = 0x0112
 
 
 def _register(registers: dict, address: int):
@@ -222,11 +223,16 @@ def decode_settings(registers: dict | None) -> dict:
         if time is None or power is None or soc is None:
             break
         hhmm = int(time)
-        slots.append({
+        slot = {
             "time": f"{hhmm // 100:02d}:{hhmm % 100:02d}",
             "power": int(power),
             "soc": int(soc),
-        })
+        }
+        # Per-slot charge enable: bit 0 = grid charge (issue #41).
+        charge = _register(registers, _TOU_CHARGE_BASE + index)
+        if charge is not None:
+            slot["grid_charge"] = bool(int(charge) & 1)
+        slots.append(slot)
     if len(slots) == TOU_SLOT_COUNT:
         settings["time_of_use_slots"] = slots
     return settings

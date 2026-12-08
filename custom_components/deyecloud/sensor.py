@@ -30,6 +30,10 @@ from .const import (
     CONF_CARD_LANGUAGE,
     CARD_LANGUAGES,
     CONF_SCAN_INTERVAL,
+    CONF_STATION_DATA,
+    CONF_STATION_SCAN_INTERVAL,
+    DEFAULT_STATION_DATA,
+    DEFAULT_STATION_SCAN_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
     MAX_SCAN_INTERVAL,
@@ -39,6 +43,7 @@ from .data import (
     batched_device_serials,
     derive_today_from_month as _derive_today_from_month,
     empty_daily_record as _empty_daily_record,
+    month_end_days_complete as _month_end_days_complete,
     optimizer_average_power as _optimizer_average_power,
     optimizer_production as _optimizer_production,
     should_reject_stale_today as _should_reject_stale_today,
@@ -55,6 +60,10 @@ CURRENT_MONTH_REFRESH_INTERVAL = timedelta(minutes=15)
 # Entities are created once at setup, so the station device list only needs
 # an occasional refresh instead of one extra API call per poll (issue #29).
 DEVICE_LIST_REFRESH_INTERVAL = timedelta(hours=1)
+STATION_LIST_REFRESH_INTERVAL = timedelta(hours=1)
+# Concurrent station updates; each fires several requests and DeyeCloud limits
+# the request rate (HTTP 429), so do not burst all stations at once (#40).
+STATION_UPDATE_CONCURRENCY = 2
 HISTORY_START_MONTH = "2024-01"
 # Optimizers only expose a daily Production bucket (one /device/history call
 # per optimizer), so poll them far less often than the live station data.
@@ -599,6 +608,10 @@ class DeyeCloudCoordinator(DataUpdateCoordinator):
         self._device_list_last_update: dict[str, datetime] = {}
         self._measure_points_cache: dict[str, list[str]] = {}
         self._optimizer_last_update: dict[str, datetime] = {}
+        self._station_last_update: dict[str, datetime] = {}
+        self._stations_cache: list[dict] = []
+        self._stations_last_update: datetime | None = None
+        self._station_semaphore = asyncio.Semaphore(STATION_UPDATE_CONCURRENCY)
 
     @property
     def base_url(self) -> str:
@@ -637,7 +650,7 @@ class DeyeCloudCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Token refresh failed: {exc}") from exc
 
         try:
-            stations = await _async_station_list(self.session, self.token, base_url)
+            stations = await self._async_stations(base_url)
             if not stations:
                 raise UpdateFailed("No stations found")
         except Exception as exc:
@@ -648,7 +661,7 @@ class DeyeCloudCoordinator(DataUpdateCoordinator):
             raw_station_id = station.get("id") or station.get("stationId")
             if raw_station_id:
                 station_id = str(raw_station_id)
-                station_tasks.append(self._async_update_station_data(self.session, station_id, base_url, station))
+                station_tasks.append(self._async_update_station_limited(self.session, station_id, base_url, station))
 
         station_data = {}
         results = await asyncio.gather(*station_tasks, return_exceptions=True)
@@ -660,6 +673,32 @@ class DeyeCloudCoordinator(DataUpdateCoordinator):
                 station_data[station_id] = data
 
         return station_data
+
+    async def _async_stations(self, base_url) -> list[dict]:
+        """Return the station list, refreshing it only occasionally (#40)."""
+        now = dt_util.now()
+        if (
+            self._stations_cache
+            and self._stations_last_update is not None
+            and now - self._stations_last_update <= STATION_LIST_REFRESH_INTERVAL
+        ):
+            return self._stations_cache
+        try:
+            stations = await _async_station_list(self.session, self.token, base_url)
+        except Exception:
+            if self._stations_cache:
+                _LOGGER.debug("Station list refresh failed, using cached list", exc_info=True)
+                return self._stations_cache
+            raise
+        if stations:
+            self._stations_cache = stations
+            self._stations_last_update = now
+        return stations
+
+    async def _async_update_station_limited(self, session, station_id, base_url, station_info):
+        """Run a station update under the concurrency limit."""
+        async with self._station_semaphore:
+            return await self._async_update_station_data(session, station_id, base_url, station_info)
 
     async def _get_monthly_history_cached(self, session, station_id, base_url):
         """Return monthly history, refreshing cache only periodically."""
@@ -700,7 +739,9 @@ class DeyeCloudCoordinator(DataUpdateCoordinator):
             )
         return record
 
-    async def _async_month_end_today(self, session, station_id, base_url, today_date, cached_today):
+    async def _async_month_end_today(
+        self, session, station_id, base_url, today_date, cached_today, station_info=None
+    ):
         """Build Today's record on the last day of the month (issue #25)."""
         month_record = await self._async_refresh_current_month(session, station_id, base_url)
         month_start = today_date.replace(day=1)
@@ -721,7 +762,17 @@ class DeyeCloudCoordinator(DataUpdateCoordinator):
                 for item in items
                 if (item_date := _record_date(item)) is None or item_date < today_date
             ]
-        if len(previous_days) != (today_date - month_start).days:
+        station_info = station_info or {}
+        # A station created this month has no records before it existed (#30).
+        first_day = _parse_api_date(
+            station_info.get("createdDate") or station_info.get("startOperatingTime")
+        )
+        if not _month_end_days_complete(
+            [_record_date(item) for item in previous_days],
+            month_start,
+            today_date,
+            first_day,
+        ):
             # A missing closed day would be counted into Today.
             _LOGGER.debug(
                 "Cannot derive month-end Today for station %s: got %d of %d closed days",
@@ -769,6 +820,101 @@ class DeyeCloudCoordinator(DataUpdateCoordinator):
             "optimizers": dict(previous_station_data.get("optimizers", {})),
         }
 
+        if self._station_data_due(station_id):
+            await self._async_update_station_aggregates(
+                session, station_id, base_url, data, previous_station_data
+            )
+            self._station_last_update[station_id] = dt_util.now()
+        else:
+            # Between slow station refreshes keep serving the last values.
+            data["latest"] = previous_station_data.get("latest", {})
+            data["history"] = self._history_cache.get(
+                station_id, previous_station_data.get("history", [])
+            )
+
+        # Device updates should still run even if history fails.
+        try:
+            device_items = await self._async_station_devices(
+                session, station_id, base_url, station_info
+            )
+            device_types = {
+                str(item["deviceSn"]): item.get("deviceType") for item in device_items
+            }
+            if device_types:
+                device_status = await _async_get_device_status(
+                    session, self.token, base_url, list(device_types)
+                )
+                for device in device_status:
+                    sn = device.get("deviceSn")
+                    if sn:
+                        sn = str(sn)
+                        if not device.get("deviceType"):
+                            device["deviceType"] = device_types.get(sn)
+                        if sn not in self._measure_points_cache:
+                            try:
+                                self._measure_points_cache[sn] = (
+                                    await _async_get_device_measure_points(
+                                        session,
+                                        self.token,
+                                        base_url,
+                                        sn,
+                                    )
+                                )
+                            except Exception as exc:
+                                # Latest values remain usable on older firmware
+                                # that does not support measure-point discovery.
+                                _LOGGER.debug(
+                                    "Could not discover measure points for device %s: %s",
+                                    sn,
+                                    exc,
+                                )
+                                self._measure_points_cache[sn] = []
+
+                        data_items = [
+                            item
+                            for item in _as_list(device.get("dataList"))
+                            if isinstance(item, dict)
+                        ]
+                        present_keys = {item.get("key") for item in data_items}
+                        # Entity setup happens once. Register supported points
+                        # even when /device/latest temporarily omits them, as
+                        # reported for PV5/PV6 in issue #11.
+                        data_items.extend(
+                            {"key": key, "value": None, "unit": None}
+                            for key in self._measure_points_cache[sn]
+                            if key not in present_keys
+                        )
+                        device["dataList"] = data_items
+                        data["devices"][sn] = device
+        except Exception as exc:
+            _LOGGER.error("Error updating devices for station %s: %s", station_id, exc)
+
+        try:
+            await self._async_update_optimizers(session, station_id, base_url, station_info, data)
+        except Exception as exc:
+            _LOGGER.error("Error updating optimizers for station %s: %s", station_id, exc)
+
+        return (station_id, data)
+
+    def _station_data_due(self, station_id) -> bool:
+        """Return True when station aggregates should be fetched this poll."""
+        if not self.entry.data.get(CONF_STATION_DATA, DEFAULT_STATION_DATA):
+            return False
+        last = self._station_last_update.get(station_id)
+        if last is None:
+            return True
+        try:
+            minutes = int(self.entry.data.get(CONF_STATION_SCAN_INTERVAL, DEFAULT_STATION_SCAN_INTERVAL))
+        except (TypeError, ValueError):
+            minutes = DEFAULT_STATION_SCAN_INTERVAL
+        # Small tolerance: a poll lands a few seconds early/late of the interval.
+        return dt_util.now() - last >= timedelta(minutes=minutes) - timedelta(seconds=10)
+
+    async def _async_update_station_aggregates(
+        self, session, station_id, base_url, data, previous_station_data
+    ) -> None:
+        """Fetch /station/latest plus monthly and daily history into data."""
+        previous_daily = previous_station_data.get("daily", {})
         # /station/latest exposes the aggregate real-time flow values requested
         # in issue #16. They cannot be derived reliably by summing arbitrary
         # inverter phase keys, especially for parallel installations.
@@ -891,6 +1037,7 @@ class DeyeCloudCoordinator(DataUpdateCoordinator):
                             base_url,
                             today_date,
                             data["daily"].get(day),
+                            data["info"],
                         )
                     except Exception as exc:
                         _LOGGER.debug(
@@ -997,69 +1144,6 @@ class DeyeCloudCoordinator(DataUpdateCoordinator):
         except Exception as exc:
             _LOGGER.error("Error updating daily history for station %s: %s", station_id, exc)
 
-        # Device updates should still run even if history fails.
-        try:
-            device_items = await self._async_station_devices(
-                session, station_id, base_url, station_info
-            )
-            device_types = {
-                str(item["deviceSn"]): item.get("deviceType") for item in device_items
-            }
-            if device_types:
-                device_status = await _async_get_device_status(
-                    session, self.token, base_url, list(device_types)
-                )
-                for device in device_status:
-                    sn = device.get("deviceSn")
-                    if sn:
-                        sn = str(sn)
-                        if not device.get("deviceType"):
-                            device["deviceType"] = device_types.get(sn)
-                        if sn not in self._measure_points_cache:
-                            try:
-                                self._measure_points_cache[sn] = (
-                                    await _async_get_device_measure_points(
-                                        session,
-                                        self.token,
-                                        base_url,
-                                        sn,
-                                    )
-                                )
-                            except Exception as exc:
-                                # Latest values remain usable on older firmware
-                                # that does not support measure-point discovery.
-                                _LOGGER.debug(
-                                    "Could not discover measure points for device %s: %s",
-                                    sn,
-                                    exc,
-                                )
-                                self._measure_points_cache[sn] = []
-
-                        data_items = [
-                            item
-                            for item in _as_list(device.get("dataList"))
-                            if isinstance(item, dict)
-                        ]
-                        present_keys = {item.get("key") for item in data_items}
-                        # Entity setup happens once. Register supported points
-                        # even when /device/latest temporarily omits them, as
-                        # reported for PV5/PV6 in issue #11.
-                        data_items.extend(
-                            {"key": key, "value": None, "unit": None}
-                            for key in self._measure_points_cache[sn]
-                            if key not in present_keys
-                        )
-                        device["dataList"] = data_items
-                        data["devices"][sn] = device
-        except Exception as exc:
-            _LOGGER.error("Error updating devices for station %s: %s", station_id, exc)
-
-        try:
-            await self._async_update_optimizers(session, station_id, base_url, station_info, data)
-        except Exception as exc:
-            _LOGGER.error("Error updating optimizers for station %s: %s", station_id, exc)
-
-        return (station_id, data)
 
     async def _async_update_optimizers(self, session, station_id, base_url, station_info, data):
         """Refresh per-panel optimizer production (issue #28).
@@ -1364,6 +1448,22 @@ class DeyeCloudSensor(CoordinatorEntity, SensorEntity):
         if self._device_sn:
             attrs["device_sn"] = self._device_sn
 
+        if self._sensor_type == "device" and self._station_id:
+            # The attributes passed at setup are a snapshot; refresh the ones
+            # that change with every poll (issue #38).
+            device_data = (
+                (self.coordinator.data or {})
+                .get(self._station_id, {})
+                .get("devices", {})
+                .get(self._device_sn)
+            ) or {}
+            for attr, key in (
+                ("collection_time", "collectionTime"),
+                ("device_state", "deviceState"),
+            ):
+                if device_data.get(key) is not None:
+                    attrs[attr] = device_data[key]
+
         if self._sensor_type == "optimizer" and self._station_id:
             record = (
                 (self.coordinator.data or {})
@@ -1417,116 +1517,118 @@ async def async_setup_entry(
     for station_id, station_data in coordinator.data.items():
         station_id = str(station_id)
 
-        # Aggregate real-time values from the documented /station/latest
-        # endpoint. These remain correct for stations with parallel inverters.
-        for metric_key, metric_name, unit, device_class in _STATION_LATEST_SENSORS:
-            entities.append(DeyeCloudSensor(
-                coordinator=coordinator,
-                sensor_type="station_latest",
-                name=f"{metric_name} {station_id}",
-                unique_id=f"{station_id}_latest_{metric_key}",
-                unit=unit,
-                device_class=device_class,
-                state_class="measurement",
-                station_id=station_id,
-                metric_key=metric_key,
-                extra_attributes={"metric": metric_name},
-            ))
+        # Station aggregates are skipped when station polling is off (#40).
+        if coordinator.entry.data.get(CONF_STATION_DATA, DEFAULT_STATION_DATA):
+            # Aggregate real-time values from the documented /station/latest
+            # endpoint. These remain correct for stations with parallel inverters.
+            for metric_key, metric_name, unit, device_class in _STATION_LATEST_SENSORS:
+                entities.append(DeyeCloudSensor(
+                    coordinator=coordinator,
+                    sensor_type="station_latest",
+                    name=f"{metric_name} {station_id}",
+                    unique_id=f"{station_id}_latest_{metric_key}",
+                    unit=unit,
+                    device_class=device_class,
+                    state_class="measurement",
+                    station_id=station_id,
+                    metric_key=metric_key,
+                    extra_attributes={"metric": metric_name},
+                ))
 
-        # Historical monthly generation sensors. Note: this still only creates entities
-        # for months available at setup time, preserving the original behavior.
-        for record in station_data.get("history", []):
-            y = record.get("year")
-            m = record.get("month")
-            if not y or not m:
-                continue
+            # Historical monthly generation sensors. Note: this still only creates entities
+            # for months available at setup time, preserving the original behavior.
+            for record in station_data.get("history", []):
+                y = record.get("year")
+                m = record.get("month")
+                if not y or not m:
+                    continue
 
-            month_name = datetime(year=y, month=m, day=1).strftime("%b %Y")
-            name = f"Deye {station_id} {month_name}"
-            uid = f"{station_id}_raw_{y}_{m:02d}"
-
-            entities.append(DeyeCloudSensor(
-                coordinator=coordinator,
-                sensor_type="monthly_raw",
-                name=name,
-                unique_id=uid,
-                unit="kWh",
-                device_class="energy",
-                # Historical monthly period total. Kept as total because this
-                # entity represents a fixed period value, not a live meter.
-                state_class="total",
-                station_id=station_id,
-                date_key=f"{y}_{m}",
-                extra_attributes=record,
-            ))
-
-        # Current and last month metrics.
-        for metric_key, metric_name in _MONTHLY_METRICS:
-            name = f"{metric_name} {station_id}"
-            uid = f"{station_id}_{metric_key}_current_month"
-            entities.append(DeyeCloudSensor(
-                coordinator=coordinator,
-                sensor_type="monthly_metric",
-                name=name,
-                unique_id=uid,
-                unit="kWh",
-                device_class="energy",
-                # Current-month DeyeCloud values reset at month boundary and
-                # then increase again. total_increasing lets HA statistics
-                # treat that decrease as a new meter cycle instead of a
-                # negative energy delta.
-                state_class="total_increasing",
-                station_id=station_id,
-                date_key="current",
-                metric_key=metric_key,
-                extra_attributes={"metric": metric_name},
-            ))
-
-            name = f"{metric_name} Last Month {station_id}"
-            uid = f"{station_id}_{metric_key}_last_month"
-            entities.append(DeyeCloudSensor(
-                coordinator=coordinator,
-                sensor_type="monthly_metric",
-                name=name,
-                unique_id=uid,
-                unit="kWh",
-                device_class="energy",
-                # Keep state_class for backward compatibility. Home Assistant
-                # may already have long-term statistics for this legacy entity;
-                # removing state_class triggers repair warnings. Do not use this
-                # snapshot sensor as an Energy Dashboard source.
-                state_class="total",
-                station_id=station_id,
-                date_key="last",
-                metric_key=metric_key,
-                extra_attributes={"metric": metric_name},
-            ))
-
-        # Daily metrics use relative keys so they roll over automatically at day change.
-        for rel_key, label in _DAILY_LABELS.items():
-            for metric_key, metric_name in _DAILY_METRICS:
-                name = f"{metric_name} {label} {station_id}"
-                uid = f"{station_id}_{metric_key}_{rel_key}"
+                month_name = datetime(year=y, month=m, day=1).strftime("%b %Y")
+                name = f"Deye {station_id} {month_name}"
+                uid = f"{station_id}_raw_{y}_{m:02d}"
 
                 entities.append(DeyeCloudSensor(
                     coordinator=coordinator,
-                    sensor_type="daily",
+                    sensor_type="monthly_raw",
                     name=name,
                     unique_id=uid,
                     unit="kWh",
                     device_class="energy",
-                    # Today is the live resettable meter and must be
-                    # total_increasing. Keep a state_class on legacy historical
-                    # snapshot entities as well, because Home Assistant may
-                    # already have long-term statistics for these entity IDs;
-                    # removing it creates repair warnings. Do not use Yesterday
-                    # or Day Before sensors as Energy Dashboard sources.
-                    state_class="total_increasing" if rel_key == "today" else "total",
+                    # Historical monthly period total. Kept as total because this
+                    # entity represents a fixed period value, not a live meter.
+                    state_class="total",
                     station_id=station_id,
-                    date_key=rel_key,
-                    metric_key=metric_key,
-                    extra_attributes={"relative_day": rel_key},
+                    date_key=f"{y}_{m}",
+                    extra_attributes=record,
                 ))
+
+            # Current and last month metrics.
+            for metric_key, metric_name in _MONTHLY_METRICS:
+                name = f"{metric_name} {station_id}"
+                uid = f"{station_id}_{metric_key}_current_month"
+                entities.append(DeyeCloudSensor(
+                    coordinator=coordinator,
+                    sensor_type="monthly_metric",
+                    name=name,
+                    unique_id=uid,
+                    unit="kWh",
+                    device_class="energy",
+                    # Current-month DeyeCloud values reset at month boundary and
+                    # then increase again. total_increasing lets HA statistics
+                    # treat that decrease as a new meter cycle instead of a
+                    # negative energy delta.
+                    state_class="total_increasing",
+                    station_id=station_id,
+                    date_key="current",
+                    metric_key=metric_key,
+                    extra_attributes={"metric": metric_name},
+                ))
+
+                name = f"{metric_name} Last Month {station_id}"
+                uid = f"{station_id}_{metric_key}_last_month"
+                entities.append(DeyeCloudSensor(
+                    coordinator=coordinator,
+                    sensor_type="monthly_metric",
+                    name=name,
+                    unique_id=uid,
+                    unit="kWh",
+                    device_class="energy",
+                    # Keep state_class for backward compatibility. Home Assistant
+                    # may already have long-term statistics for this legacy entity;
+                    # removing state_class triggers repair warnings. Do not use this
+                    # snapshot sensor as an Energy Dashboard source.
+                    state_class="total",
+                    station_id=station_id,
+                    date_key="last",
+                    metric_key=metric_key,
+                    extra_attributes={"metric": metric_name},
+                ))
+
+            # Daily metrics use relative keys so they roll over automatically at day change.
+            for rel_key, label in _DAILY_LABELS.items():
+                for metric_key, metric_name in _DAILY_METRICS:
+                    name = f"{metric_name} {label} {station_id}"
+                    uid = f"{station_id}_{metric_key}_{rel_key}"
+
+                    entities.append(DeyeCloudSensor(
+                        coordinator=coordinator,
+                        sensor_type="daily",
+                        name=name,
+                        unique_id=uid,
+                        unit="kWh",
+                        device_class="energy",
+                        # Today is the live resettable meter and must be
+                        # total_increasing. Keep a state_class on legacy historical
+                        # snapshot entities as well, because Home Assistant may
+                        # already have long-term statistics for these entity IDs;
+                        # removing it creates repair warnings. Do not use Yesterday
+                        # or Day Before sensors as Energy Dashboard sources.
+                        state_class="total_increasing" if rel_key == "today" else "total",
+                        station_id=station_id,
+                        date_key=rel_key,
+                        metric_key=metric_key,
+                        extra_attributes={"relative_day": rel_key},
+                    ))
 
         # Device status sensors.
         for device_sn, device_data in station_data.get("devices", {}).items():

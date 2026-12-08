@@ -21,6 +21,10 @@ from .const import (
     DEFAULT_CARD_LANGUAGE,
     CARD_LANGUAGES,
     CONF_SCAN_INTERVAL,
+    CONF_STATION_DATA,
+    CONF_STATION_SCAN_INTERVAL,
+    DEFAULT_STATION_DATA,
+    DEFAULT_STATION_SCAN_INTERVAL,
     CONF_ENABLE_CONTROL,
     DEFAULT_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
@@ -84,6 +88,17 @@ def _data_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
         vol.Required(
             CONF_SCAN_INTERVAL,
             default=defaults.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL),
+        ): vol.All(
+            vol.Coerce(int),
+            vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL),
+        ),
+        vol.Required(
+            CONF_STATION_DATA,
+            default=defaults.get(CONF_STATION_DATA, DEFAULT_STATION_DATA),
+        ): bool,
+        vol.Required(
+            CONF_STATION_SCAN_INTERVAL,
+            default=defaults.get(CONF_STATION_SCAN_INTERVAL, DEFAULT_STATION_SCAN_INTERVAL),
         ): vol.All(
             vol.Coerce(int),
             vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL),

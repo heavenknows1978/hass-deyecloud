@@ -267,5 +267,44 @@ class OptimizerAveragePowerTests(unittest.TestCase):
         self.assertEqual(record["power_kwh"], 0.0)
 
 
+
+class MonthEndCompletenessTests(unittest.TestCase):
+    """Month-end Today derivation for stations created mid-month (issue #30)."""
+
+    def setUp(self):
+        from datetime import date, timedelta
+        self.date = date
+        self.start = date(2026, 9, 1)
+        self.today = date(2026, 9, 30)
+        self.run = [date(2026, 9, 11) + timedelta(days=i) for i in range(19)]  # 11..29
+
+    def test_full_month_is_complete(self):
+        from datetime import timedelta
+        days = [self.start + timedelta(days=i) for i in range(29)]
+        self.assertTrue(DATA.month_end_days_complete(days, self.start, self.today))
+
+    def test_gap_rejected_for_old_station(self):
+        self.assertFalse(DATA.month_end_days_complete(self.run, self.start, self.today))
+        self.assertFalse(
+            DATA.month_end_days_complete(self.run, self.start, self.today, self.date(2025, 3, 1))
+        )
+
+    def test_station_created_mid_month_is_complete(self):
+        self.assertTrue(
+            DATA.month_end_days_complete(self.run, self.start, self.today, self.date(2026, 9, 11))
+        )
+
+    def test_new_station_with_missing_middle_day_rejected(self):
+        days = [d for d in self.run if d.day != 20]
+        self.assertFalse(
+            DATA.month_end_days_complete(days, self.start, self.today, self.date(2026, 9, 11))
+        )
+
+    def test_new_station_missing_yesterday_rejected(self):
+        self.assertFalse(
+            DATA.month_end_days_complete(self.run[:-1], self.start, self.today, self.date(2026, 9, 11))
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

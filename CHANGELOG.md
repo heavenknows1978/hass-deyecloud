@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.7.0
+
+- Fewer API calls (issue #40), as DeyeCloud now enforces a free quota of 100k calls/month:
+  - `/station/list` is cached for 1 hour instead of being requested on every poll.
+  - New option **Station totals update interval** (minutes): station power flow and today/month energy can be refreshed less often than device data. Default 1 (unchanged behaviour).
+  - New option **Poll station totals**: turn it off to skip `/station/latest` and the daily/monthly history entirely and only poll devices (inverter, battery, optimizers). Station-level sensors are then not created.
+  - Station updates run at most two at a time to avoid HTTP 429 bursts with many stations.
+- To stay under 100k calls/month with several stations, also raise the main update interval (1-60 min).
+- Device sensors: the `collection_time` and `device_state` attributes are now refreshed on every poll instead of staying frozen at the value from startup (issue #38).
+- `deyecloud.read_settings` and the time-of-use `slots` attribute now include `grid_charge` for each slot on single-phase hybrids (registers `0112`-`0117`, issue #41).
+- Station **Today** sensors no longer drop to 0 on the last day of the month for a station created during that month (issue #30).
+- Energy Flow card: fixes "Custom element doesn't exist" in Firefox and intermittently in other browsers, where Home Assistant replaced the custom element registry after the card had registered (issue #42).
+
 ## 2.6.1
 
 - Optimizers (issue #28): new **Average Power** sensor (W) per optimizer. The OpenAPI still has no live per-panel power (`/device/latest`, `/device/measurePoints` and minute history return nothing / "device not supported" for optimizers), so the power is averaged from the growth of Production Today between refreshes.

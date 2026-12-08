@@ -144,6 +144,35 @@ def derive_today_from_month(
     return record
 
 
+def month_end_days_complete(closed_dates, month_start, today, first_day=None) -> bool:
+    """Return True if the month's closed days are all present (issue #30).
+
+    closed_dates holds the date (or None when undated) of every daily record
+    before today. Normally there must be one per calendar day since the 1st,
+    otherwise a missing day would be counted into Today. A station created
+    during this month legitimately has no records before it existed: accept
+    an unbroken run of dated records that ends yesterday.
+    """
+    closed_dates = list(closed_dates)
+    if len(closed_dates) == (today - month_start).days:
+        return True
+    if first_day is None or first_day <= month_start:
+        return False
+    if not closed_dates:
+        return first_day >= today
+    if any(item is None for item in closed_dates):
+        return False
+    days = set(closed_dates)
+    if len(days) != len(closed_dates):
+        return False
+    first = min(days)
+    return (
+        first >= month_start
+        and max(days).toordinal() == today.toordinal() - 1
+        and len(days) == today.toordinal() - first.toordinal()
+    )
+
+
 def optimizer_production(
     data_list,
     day: str,

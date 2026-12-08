@@ -131,6 +131,8 @@ Depending on your region:
 | Start Month | First month to fetch history from (e.g. `2024-01`) |
 | Company ID  | Optional. Required for some installer/business accounts |
 | Update interval | Polling interval in minutes (1–60, default 1). Raise it if DeyeCloud API quotas are reached. Can be changed later under **Configure** without re-entering credentials. |
+| Poll station totals | On by default. Turn off to skip the station-level calls (`/station/latest`, daily/monthly history) and poll only devices; this cuts API usage a lot with several stations, but station totals and power-flow sensors are not created. |
+| Station totals update interval | Minutes between station-total refreshes (1–60, default 1), independent of the device update interval. |
 | Enable remote control | Off by default. Adds inverter control entities and services (see below). |
 
 ---

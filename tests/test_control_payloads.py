@@ -118,6 +118,14 @@ class DecodeSettingsTests(unittest.TestCase):
         self.assertEqual({"time": "06:00", "power": 1000, "soc": 100}, settings["time_of_use_slots"][0])
         self.assertEqual("00:00", settings["time_of_use_slots"][5]["time"])
 
+    def test_decodes_per_slot_grid_charge(self):
+        """Registers 0112-0117 carry the per-slot charge enable (issue #41)."""
+        registers = dict(SINGLE_PHASE_REGISTERS, **{
+            "0112": "1", "0113": "1", "0114": "0", "0115": "0", "0116": "2", "0117": "0",
+        })
+        slots = CP.decode_settings(registers)["time_of_use_slots"]
+        self.assertEqual([True, True, False, False, False, False], [s["grid_charge"] for s in slots])
+
     def test_tou_disabled_when_enable_bit_clear(self):
         registers = dict(SINGLE_PHASE_REGISTERS, **{"00F8": "254"})
         self.assertFalse(CP.decode_settings(registers)["time_of_use"])
