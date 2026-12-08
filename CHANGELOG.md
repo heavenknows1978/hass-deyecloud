@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.7.1
+
+- Ukrainian translation for the setup/options forms and the Energy Flow card (`uk`), also selectable as card language (#33).
+- Energy Flow card: new `show_solar` option to hide the solar node on installations without PV; the diagram then shows battery, inverter and grid in one row with the load below (#34).
+- Energy Flow card: battery status now follows the signed **Battery Power** when the station leaves Battery Charge/Discharge Power empty or 0. A negative value shows as **Charging**, a positive one as **Discharging**, with the matching flow animation (#35).
+
 ## 2.7.0
 
 - Fewer API calls (issue #40), as DeyeCloud now enforces a free quota of 100k calls/month:
