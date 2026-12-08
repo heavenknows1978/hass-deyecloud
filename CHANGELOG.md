@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.7.2
+
+- Three-phase hybrids (e.g. SUN-10K-SG04LP3-EU): `deyecloud.read_settings` now decodes the inverter settings and the six time-of-use slots (time, power, target SOC, grid charge), so the **Time of use** switch, grid charge and limits show real values and the card draws the 24-hour TOU timeline (issue #31). Three-phase registers sit 0x66 below the single-phase ones and report power in 0.1 W units; verified against the Deye app schedule.
+- Energy Flow card: inverters that report no separate grid import/export power (only one signed total, issue #43) now show the grid flow from the net value: the station Grid Net Power, or else the inverters' `TotalGridPower` sensors. Positive means buying from the grid, negative means selling.
+- Device sensors now carry a `device_key` attribute.
+
 ## 2.7.1
 
 - Ukrainian translation for the setup/options forms and the Energy Flow card (`uk`), also selectable as card language (#33).
