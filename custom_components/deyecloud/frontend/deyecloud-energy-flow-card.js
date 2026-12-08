@@ -1,4 +1,4 @@
-const CARD_VERSION = "2.7.1";
+const CARD_VERSION = "2.7.2";
 const CARD_TAG = "deyecloud-energy-flow-card-v3";
 const LEGACY_CARD_TAG = "deyecloud-energy-flow-card";
 const EDITOR_TAG = "deyecloud-energy-flow-card-v3-editor";
@@ -780,6 +780,21 @@ class DeyeCloudEnergyFlowCard extends HTMLElement {
     );
   }
 
+  // Signed net grid power: the station value, else the sum of the inverters'
+  // "TotalGridPower" device sensors (issue #43).
+  _gridNetPower(entities, stationId) {
+    const station = stateNumber(entities.gridNet?.stateObj);
+    if (station !== null) return station;
+    let total = null;
+    for (const [, stateObj] of this._statesForStation(stationId)) {
+      const attrs = stateObj.attributes || {};
+      if (attrs.sensor_type !== "device" || String(attrs.device_key || "").toLowerCase() !== "totalgridpower") continue;
+      const value = stateNumber(stateObj);
+      if (value !== null) total = (total ?? 0) + value;
+    }
+    return total;
+  }
+
   _findEntity(metricName, stationId) {
     const override = this._config.entities?.[metricName];
     if (override && this._hass?.states?.[override]) {
@@ -924,6 +939,16 @@ class DeyeCloudEnergyFlowCard extends HTMLElement {
       batteryChargeToday: stateNumber(entities.batteryChargeToday?.stateObj),
       batteryDischargeToday: stateNumber(entities.batteryDischargeToday?.stateObj),
     };
+
+    // Some inverters (e.g. three-phase hybrids) report no separate grid import
+    // and export power, only one signed total. Positive = buying from the grid.
+    if (stateNumber(entities.gridImport?.stateObj) === null && stateNumber(entities.gridExport?.stateObj) === null) {
+      const net = this._gridNetPower(entities, stationId);
+      if (net !== null) {
+        if (net > 0) values.gridImport = net;
+        else values.gridExport = -net;
+      }
+    }
 
     // Some stations leave chargePower/dischargePower empty or 0 and only
     // report the signed batteryPower (negative = charging, positive =

@@ -166,15 +166,23 @@ def order_succeeded(order: dict) -> bool:
     return order.get("status") == ORDER_SUCCESS
 
 
-# Register map of Deye single-phase low-voltage hybrids (SUN-xK-SG0xLP1), as
-# returned by /strategy/dynamicControl/read (hex address -> value). Other
-# models use different addresses and are left undecoded.
-_SINGLE_PHASE_MARKERS = ("00F4", "00F8")
+# Register maps returned by /strategy/dynamicControl/read (hex address -> value).
+# Every model uses the same layout, shifted by a fixed offset from the
+# single-phase one (SUN-xK-SG0xLP1, addresses below): three-phase low-voltage
+# hybrids (SUN-xK-SG04LP3) sit 0x66 lower and report power in units of 0.1 W.
+# Other models are left undecoded.
 _WORK_MODE_BY_VALUE = {0: "SELLING_FIRST", 1: "ZERO_EXPORT_TO_LOAD", 2: "ZERO_EXPORT_TO_CT"}
 _TOU_TIME_BASE = 0x00FA
 _TOU_POWER_BASE = 0x0100
 _TOU_SOC_BASE = 0x010C
 _TOU_CHARGE_BASE = 0x0112
+# (address offset, power scale divisor). A profile matches when the work mode
+# and TOU enable registers (single-phase addresses 00F4 / 00F8) exist at its offset.
+_PROFILE_MARKERS = (0x00F4, 0x00F8)
+_REGISTER_PROFILES = (
+    (0, 1),
+    (-0x66, 10),
+)
 
 
 def _register(registers: dict, address: int):
@@ -191,45 +199,52 @@ def decode_settings(registers: dict | None) -> dict:
     Returns only the settings that could be decoded; unknown models give {}.
     """
     registers = {str(k).upper().zfill(4): v for k, v in (registers or {}).items()}
-    if not all(marker in registers for marker in _SINGLE_PHASE_MARKERS):
-        return {}
+    for offset, power_scale in _REGISTER_PROFILES:
+        if all(f"{marker + offset:04X}" in registers for marker in _PROFILE_MARKERS):
+            return _decode_profile(registers, offset, power_scale)
+    return {}
+
+
+def _decode_profile(registers: dict, offset: int, power_scale: int) -> dict:
+    def reg(address: int):
+        return _register(registers, address + offset)
 
     settings = {}
-    work_mode = _register(registers, 0x00F4)
+    work_mode = reg(0x00F4)
     if work_mode is not None and int(work_mode) in _WORK_MODE_BY_VALUE:
         settings["work_mode"] = _WORK_MODE_BY_VALUE[int(work_mode)]
     for key, address in (("solar_sell", 0x00F7), ("grid_charge", 0x00E8)):
-        value = _register(registers, address)
+        value = reg(address)
         if value is not None:
             settings[key] = bool(int(value))
-    tou = _register(registers, 0x00F8)
+    tou = reg(0x00F8)
     if tou is not None:
         settings["time_of_use"] = bool(int(tou) & 1)
-    for key, address in (
-        ("max_charge_current", 0x00D2),
-        ("max_discharge_current", 0x00D3),
-        ("grid_charge_current", 0x00E6),
-        ("max_sell_power", 0x00F5),
+    for key, address, scale in (
+        ("max_charge_current", 0x00D2, 1),
+        ("max_discharge_current", 0x00D3, 1),
+        ("grid_charge_current", 0x00E6, 1),
+        ("max_sell_power", 0x00F5, power_scale),
     ):
-        value = _register(registers, address)
+        value = reg(address)
         if value is not None:
-            settings[key] = int(value)
+            settings[key] = int(value / scale)
 
     slots = []
     for index in range(TOU_SLOT_COUNT):
-        time = _register(registers, _TOU_TIME_BASE + index)
-        power = _register(registers, _TOU_POWER_BASE + index)
-        soc = _register(registers, _TOU_SOC_BASE + index)
+        time = reg(_TOU_TIME_BASE + index)
+        power = reg(_TOU_POWER_BASE + index)
+        soc = reg(_TOU_SOC_BASE + index)
         if time is None or power is None or soc is None:
             break
         hhmm = int(time)
         slot = {
             "time": f"{hhmm // 100:02d}:{hhmm % 100:02d}",
-            "power": int(power),
+            "power": int(power / power_scale),
             "soc": int(soc),
         }
         # Per-slot charge enable: bit 0 = grid charge (issue #41).
-        charge = _register(registers, _TOU_CHARGE_BASE + index)
+        charge = reg(_TOU_CHARGE_BASE + index)
         if charge is not None:
             slot["grid_charge"] = bool(int(charge) & 1)
         slots.append(slot)

@@ -1447,6 +1447,8 @@ class DeyeCloudSensor(CoordinatorEntity, SensorEntity):
 
         if self._device_sn:
             attrs["device_sn"] = self._device_sn
+            if self._sensor_type == "device" and self._device_key:
+                attrs["device_key"] = self._device_key
 
         if self._sensor_type == "device" and self._station_id:
             # The attributes passed at setup are a snapshot; refresh the ones

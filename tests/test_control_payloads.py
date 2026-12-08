@@ -103,6 +103,18 @@ SINGLE_PHASE_REGISTERS = {
 }
 
 
+# Registers read from a SUN-10K-SG04LP3-EU three-phase hybrid (issue #31).
+THREE_PHASE_REGISTERS = {
+    "006C": "140", "006D": "140", "0068": "200", "0080": "60", "0082": "1",
+    "008E": "2", "008F": "50000", "0091": "0", "0092": "255",
+    "0094": "0", "0095": "600", "0096": "900", "0097": "1700", "0098": "1830", "0099": "1930",
+    "009A": "100000", "009B": "100000", "009C": "100000", "009D": "100000", "009E": "100000", "009F": "100000",
+    "00A0": "490", "00A1": "490", "00A2": "490", "00A3": "490", "00A4": "490", "00A5": "490",
+    "00A6": "20", "00A7": "20", "00A8": "80", "00A9": "75", "00AA": "70", "00AB": "20",
+    "00AC": "1", "00AD": "0", "00AE": "0", "00AF": "1", "00B0": "1", "00B1": "0",
+}
+
+
 class DecodeSettingsTests(unittest.TestCase):
 
     def test_decodes_single_phase_registers(self):
@@ -131,8 +143,24 @@ class DecodeSettingsTests(unittest.TestCase):
         self.assertFalse(CP.decode_settings(registers)["time_of_use"])
 
     def test_unknown_model_decodes_nothing(self):
-        self.assertEqual({}, CP.decode_settings({"008E": "2", "0092": "255"}))
+        self.assertEqual({}, CP.decode_settings({"1234": "2", "5678": "255"}))
         self.assertEqual({}, CP.decode_settings(None))
+
+    def test_decodes_three_phase_registers(self):
+        """SUN-10K-SG04LP3-EU dump and Deye app schedule from issue #31."""
+        settings = CP.decode_settings(THREE_PHASE_REGISTERS)
+        self.assertEqual("ZERO_EXPORT_TO_CT", settings["work_mode"])
+        self.assertFalse(settings["solar_sell"])
+        self.assertTrue(settings["grid_charge"])
+        self.assertTrue(settings["time_of_use"])
+        self.assertEqual(140, settings["max_charge_current"])
+        self.assertEqual(60, settings["grid_charge_current"])
+        self.assertEqual(5000, settings["max_sell_power"])
+        slots = settings["time_of_use_slots"]
+        self.assertEqual(["00:00", "06:00", "09:00", "17:00", "18:30", "19:30"], [s["time"] for s in slots])
+        self.assertEqual([10000] * 6, [s["power"] for s in slots])
+        self.assertEqual([20, 20, 80, 75, 70, 20], [s["soc"] for s in slots])
+        self.assertEqual([True, False, False, True, True, False], [s["grid_charge"] for s in slots])
 
 
 class ModbusTests(unittest.TestCase):
