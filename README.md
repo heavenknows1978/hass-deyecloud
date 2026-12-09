@@ -159,6 +159,7 @@ Services:
 - `deyecloud.set_time_of_use`: replace the six time-of-use slots (time, power, SOC, grid charge) and the active days.
 - `deyecloud.set_battery_strategy`: apply `force_charge`, `self_consumption` (backup reserve), `hold_soc` or `feed_in` with a target SOC. This overwrites all six time-of-use slots.
 - `deyecloud.read_settings`: return the raw register map read from the inverter (plus decoded `/config/system` values where supported).
+- `deyecloud.read_registers`: read raw holding registers (Modbus function 3 through `/order/customControl`) and return them as `{"0x0050": value, ...}`. Give `address` (decimal or `0x0050`) and `count`, or `all: true` for the whole map `0x0000`-`0x02FF`. Ranges longer than 60 registers are split into several commands, so the full map takes 13 commands (about two minutes); ranges the inverter rejects or does not answer are listed under `errors` and the rest is still returned. Read-only: it never writes a register.
 
 Every command waits for the inverter to confirm it through `/order/{orderId}`. An unanswered command is retried once and then reported as an error. Most inverters cannot report these settings back in decoded form, so the entities show the last value the inverter confirmed.
 
@@ -170,6 +171,15 @@ data:
   strategy: force_charge
   target_soc: 90
   power: 3000
+```
+
+Dump all registers of one inverter (Developer tools → Actions, "Return response"):
+
+```yaml
+action: deyecloud.read_registers
+data:
+  device_sn: "2401234567"
+  all: true
 ```
 
 ---

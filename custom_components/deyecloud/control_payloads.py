@@ -290,6 +290,50 @@ def parse_modbus_read(response: str | None) -> list[int] | None:
     return [(data[3 + i] << 8) | data[4 + i] for i in range(0, data[2], 2)]
 
 
+# Raw register reads (deyecloud.read_registers). One function-3 request may
+# ask for up to 125 registers; through the logger 60 per command is known to
+# work on SG04LP3 hybrids, so longer ranges are split into commands of 60.
+MODBUS_MAX_COUNT = 125
+REGISTER_CHUNK = 60
+# The whole holding-register map of current Deye hybrids: settings from 0x0000,
+# real-time values up to about 0x02A0.
+ALL_REGISTERS = (0x0000, 0x0300)
+
+
+def register_chunks(address: int, count: int, size: int = REGISTER_CHUNK) -> list[tuple[int, int]]:
+    """Split ``count`` registers from ``address`` into (start, count) reads of at most ``size``."""
+    address = _int_in_range("address", address, 0, 0xFFFF)
+    count = _int_in_range("count", count, 1, 0x10000 - address)
+    size = _int_in_range("size", size, 1, MODBUS_MAX_COUNT)
+    return [(start, min(size, address + count - start)) for start in range(address, address + count, size)]
+
+
+def parse_address(value) -> int:
+    """Accept 80, "80", "0x0050" or "0050h" and return the register address."""
+    text = str(value).strip().lower()
+    try:
+        number = int(text[:-1], 16) if text.endswith("h") else int(text, 0)
+    except ValueError as exc:
+        raise ControlPayloadError(f"Invalid register address: {value}") from exc
+    return _int_in_range("address", number, 0, 0xFFFF)
+
+
+def modbus_exception(response: str | None) -> int | None:
+    """Return the exception code of a Modbus exception reply (function | 0x80), else None."""
+    try:
+        data = bytes.fromhex(str(response or "").replace(" ", ""))
+    except ValueError:
+        return None
+    if len(data) >= 5 and data[1] & 0x80 and _modbus_crc(data[:3]) == data[3] | (data[4] << 8):
+        return data[2]
+    return None
+
+
+def register_map(start: int, values: list[int]) -> dict[str, int]:
+    """{"0x0050": 1, ...} for consecutive values read from ``start``."""
+    return {f"0x{start + i:04X}": value for i, value in enumerate(values)}
+
+
 def decode_energy_pattern(values: list[int] | None) -> str | None:
     """Map the energy-pattern register value to the API option."""
     if not values:

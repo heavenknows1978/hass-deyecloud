@@ -8,6 +8,7 @@ from homeassistant.helpers import config_validation as cv, device_registry as dr
 
 from .const import DOMAIN
 from .control_payloads import (
+    ALL_REGISTERS,
     STRATEGIES,
     WEEK_DAYS,
     WORK_MODES,
@@ -15,11 +16,14 @@ from .control_payloads import (
     build_strategy_payload,
     build_tou_items,
     normalize_days,
+    parse_address,
+    register_chunks,
 )
 
 SERVICE_SET_TIME_OF_USE = "set_time_of_use"
 SERVICE_SET_BATTERY_STRATEGY = "set_battery_strategy"
 SERVICE_READ_SETTINGS = "read_settings"
+SERVICE_READ_REGISTERS = "read_registers"
 
 _TARGET = {
     vol.Optional("device_id"): cv.string,
@@ -50,6 +54,13 @@ SET_BATTERY_STRATEGY_SCHEMA = vol.Schema({
 })
 
 READ_SETTINGS_SCHEMA = vol.Schema(_TARGET)
+
+READ_REGISTERS_SCHEMA = vol.Schema({
+    **_TARGET,
+    vol.Optional("address", default=0): vol.Any(cv.positive_int, cv.string),
+    vol.Optional("count", default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=0x10000)),
+    vol.Optional("all", default=False): cv.boolean,
+})
 
 
 def _resolve_target(hass: HomeAssistant, call: ServiceCall) -> tuple[dict, str]:
@@ -125,6 +136,21 @@ async def _async_read_settings(hass: HomeAssistant, call: ServiceCall) -> dict:
     return await entry_data["controller"].async_read_settings(sn)
 
 
+async def _async_read_registers(hass: HomeAssistant, call: ServiceCall) -> dict:
+    entry_data, sn = _resolve_target(hass, call)
+    if call.data["all"]:
+        address, end = ALL_REGISTERS
+        count = end - address
+    else:
+        try:
+            address = parse_address(call.data["address"])
+            count = call.data["count"]
+            register_chunks(address, count)
+        except ControlPayloadError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+    return await entry_data["controller"].async_read_registers(sn, address, count)
+
+
 def async_register_services(hass: HomeAssistant) -> None:
     """Register the DeyeCloud control services once per Home Assistant."""
     if hass.services.has_service(DOMAIN, SERVICE_SET_TIME_OF_USE):
@@ -138,6 +164,9 @@ def async_register_services(hass: HomeAssistant) -> None:
 
     async def read_settings(call: ServiceCall) -> dict:
         return await _async_read_settings(hass, call)
+
+    async def read_registers(call: ServiceCall) -> dict:
+        return await _async_read_registers(hass, call)
 
     hass.services.async_register(
         DOMAIN, SERVICE_SET_TIME_OF_USE, set_time_of_use, schema=SET_TIME_OF_USE_SCHEMA
@@ -153,5 +182,12 @@ def async_register_services(hass: HomeAssistant) -> None:
         SERVICE_READ_SETTINGS,
         read_settings,
         schema=READ_SETTINGS_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_READ_REGISTERS,
+        read_registers,
+        schema=READ_REGISTERS_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )

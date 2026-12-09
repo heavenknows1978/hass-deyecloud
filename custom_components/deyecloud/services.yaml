@@ -125,3 +125,44 @@ read_settings:
       name: Inverter serial
       selector:
         text:
+
+read_registers:
+  name: Read registers
+  description: >-
+    Read raw holding registers (Modbus function 3) from the inverter through
+    DeyeCloud customControl and return them as {"0x0050": value, ...}. Ranges
+    longer than 60 registers are split into several commands (a few seconds
+    each). Set "all" to read the whole map 0x0000-0x02FF at once (13 commands,
+    about two minutes); ranges the inverter does not answer are listed under
+    "errors".
+  fields:
+    device_id:
+      name: Inverter
+      selector:
+        device:
+          integration: deyecloud
+    device_sn:
+      name: Inverter serial
+      selector:
+        text:
+    address:
+      name: Start address
+      description: Decimal (80) or hexadecimal (0x0050).
+      example: "0x0050"
+      default: "0x0000"
+      selector:
+        text:
+    count:
+      name: Number of registers
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 1000
+          mode: box
+    all:
+      name: All registers
+      description: Ignore address and count and read 0x0000-0x02FF.
+      default: false
+      selector:
+        boolean:
