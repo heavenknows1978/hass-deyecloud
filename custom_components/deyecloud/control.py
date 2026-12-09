@@ -16,9 +16,12 @@ from .control_payloads import (
     build_modbus_read,
     decode_energy_pattern,
     decode_settings,
+    modbus_exception,
     order_finished,
     order_succeeded,
     parse_modbus_read,
+    register_chunks,
+    register_map,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -190,6 +193,49 @@ class DeyeCloudController:
             },
         )
         return decode_energy_pattern(parse_modbus_read(order.get("analysisResult")))
+
+    async def async_read_registers(self, device_sn: str, address: int, count: int) -> dict:
+        """Read holding registers with Modbus function 3 through customControl.
+
+        Longer ranges are split into commands of REGISTER_CHUNK registers; one
+        inverter answers one command at a time, so a full map takes a while.
+        A failing chunk (address not mapped, inverter busy, no answer) is listed
+        under "errors" and the read goes on with the next chunk.
+        """
+        registers: dict[str, int] = {}
+        errors: list[dict] = []
+        for start, size in register_chunks(address, count):
+            span = f"0x{start:04X}-0x{start + size - 1:04X}"
+            try:
+                order = await self.async_command(
+                    "/order/customControl",
+                    {
+                        "deviceSn": str(device_sn),
+                        "content": build_modbus_read(start, size),
+                        "timeoutSeconds": 60,
+                    },
+                )
+            except DeyeCloudControlError as exc:
+                errors.append({"registers": span, "error": str(exc)})
+                continue
+            reply = order.get("analysisResult")
+            values = parse_modbus_read(reply)
+            if values is None or len(values) != size:
+                code = modbus_exception(reply)
+                errors.append({
+                    "registers": span,
+                    "error": f"Modbus exception {code}" if code is not None else f"unexpected reply: {reply}",
+                })
+                continue
+            registers.update(register_map(start, values))
+        if not registers and errors:
+            raise DeyeCloudControlError(f"Reading registers of {device_sn} failed: {errors[0]['error']}")
+        return {
+            "device_sn": str(device_sn),
+            "read_at": datetime.now(timezone.utc).isoformat(),
+            "registers": registers,
+            "errors": errors,
+        }
 
     async def async_read_system(self, device_sn: str) -> dict | None:
         """Return decoded /config/system values, or None if unsupported.

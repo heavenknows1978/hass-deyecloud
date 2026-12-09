@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New service `deyecloud.read_registers`: read raw holding registers (Modbus function 3 through `/order/customControl`) with `address` + `count`, or the whole map `0x0000`-`0x02FF` with `all: true`. Longer ranges are split into commands of 60 registers; ranges the inverter rejects (Modbus exception) or does not answer are reported under `errors` while the rest is returned. Read-only.
+
 ## 2.7.2
 
 - Three-phase hybrids (e.g. SUN-10K-SG04LP3-EU): `deyecloud.read_settings` now decodes the inverter settings and the six time-of-use slots (time, power, target SOC, grid charge), so the **Time of use** switch, grid charge and limits show real values and the card draws the 24-hour TOU timeline (issue #31). Three-phase registers sit 0x66 below the single-phase ones and report power in 0.1 W units; verified against the Deye app schedule.

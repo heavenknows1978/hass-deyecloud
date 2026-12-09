@@ -184,6 +184,45 @@ class ModbusTests(unittest.TestCase):
         self.assertIsNone(CP.decode_energy_pattern(None))
 
 
+class RegisterReadTests(unittest.TestCase):
+
+    def test_chunks_split_long_ranges(self):
+        self.assertEqual([(0x50, 61)], CP.register_chunks(0x50, 61, size=61))
+        self.assertEqual([(0, 60), (60, 60), (120, 10)], CP.register_chunks(0, 130))
+        self.assertEqual([(0x0227, 1)], CP.register_chunks(0x0227, 1))
+
+    def test_all_registers_take_thirteen_commands(self):
+        start, end = CP.ALL_REGISTERS
+        chunks = CP.register_chunks(start, end - start)
+        self.assertEqual(13, len(chunks))
+        self.assertEqual((0x02D0, 48), chunks[-1])
+        self.assertEqual(end - start, sum(count for _, count in chunks))
+
+    def test_chunks_validate_input(self):
+        for args in ((-1, 1), (0, 0), (0xFFFF, 2), (0, 10, 126), ("x", 1)):
+            with self.assertRaises(CP.ControlPayloadError):
+                CP.register_chunks(*args)
+
+    def test_parses_addresses(self):
+        self.assertEqual(0x50, CP.parse_address(80))
+        self.assertEqual(0x50, CP.parse_address("80"))
+        self.assertEqual(0x50, CP.parse_address("0x0050"))
+        self.assertEqual(0x50, CP.parse_address("0050h"))
+        for bad in ("zz", "0x10000", "-1", ""):
+            with self.assertRaises(CP.ControlPayloadError):
+                CP.parse_address(bad)
+
+    def test_recognises_modbus_exception(self):
+        self.assertEqual(2, CP.modbus_exception("01 83 02 C0 F1"))
+        self.assertIsNone(CP.modbus_exception("01 83 02 C0 F2"))
+        self.assertIsNone(CP.modbus_exception("010306000100020000BD75"))
+        self.assertIsNone(CP.modbus_exception("zz"))
+        self.assertIsNone(CP.modbus_exception(None))
+
+    def test_register_map_uses_hex_keys(self):
+        self.assertEqual({"0x0050": 1, "0x0051": 0}, CP.register_map(0x50, [1, 0]))
+
+
 class OrderStatusTests(unittest.TestCase):
 
     def test_order_states(self):
